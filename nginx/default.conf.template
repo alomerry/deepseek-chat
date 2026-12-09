@@ -1,0 +1,135 @@
+# chat.alomerry.cn 运行时：静态站点 + 只代理 POST /anthropic/v1/messages。
+# 由 nginx 官方镜像的 /docker-entrypoint.d/20-envsubst-on-templates.sh 渲染：
+#   DEEPSEEK_API_KEY  k8s Secret 注入的真实 Key，只出现在 Pod 内
+#   AUTH_UPSTREAM     sipad 鉴权上游（GET /v0/account/users），由 Deployment 覆盖
+#   FRAME_ANCESTORS   允许 iframe 嵌入的祖先源；默认仅生产域，本地调试可覆盖追加 localhost
+# 其余 $http_* / $binary_remote_addr 等是 nginx 变量，不会被 envsubst 替换。
+
+# 按来源 IP 限流：30 r/min，burst 5。
+# 不按 X-Access-Token 限流——客户端可轮换假 token 绕过并持续打鉴权上游。
+limit_req_zone $binary_remote_addr zone=ai:10m rate=30r/m;
+limit_req_status 429;
+limit_req_log_level warn;
+
+# auth_request 的 10s 微缓存：只缓存 2xx（token 有效），401/403 不缓存。
+proxy_cache_path /var/cache/nginx/auth levels=1:2 keys_zone=sipad_auth:1m
+                 max_size=8m inactive=60s use_temp_path=off;
+
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # 明文对话请求体很小，收紧上限防滥用。
+    client_max_body_size 256k;
+
+    gzip on;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types application/javascript application/json application/wasm image/svg+xml text/css text/plain;
+
+    # 真实客户端 IP：链路 VPS nginx(443) → frps → frpc → vm100 nginx-homelab → k3s → 本 Pod。
+    # 只信任「会改写/传递 XFF 的内网反代」这一段；其余来源一律以 TCP peer 为准。
+    # 注意：下列 CIDR 按 2026-12 现有拓扑预置，**部署后必须实测校正**（Pod access log 的
+    # $remote_addr 应为真实公网 IP，而非 10.42/10.43/192.168 内网地址），偏差即调整本列表。
+    set_real_ip_from 10.42.0.0/16;
+    set_real_ip_from 10.43.0.0/16;
+    set_real_ip_from 192.168.31.0/24;
+    set_real_ip_from 101.34.53.99;
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    # 允许 sipad Web（arch.alomerry.cn）iframe 嵌入；不设置 X-Frame-Options。
+    # 默认不含 localhost，本地调试通过 FRAME_ANCESTORS 环境变量追加。
+    # CSP 取严格口径：只允许同源脚本/连接；style 需 'unsafe-inline'（现有 UI 内联样式）。
+    # 未预置 worker-src：若 Mermaid/代码高亮运行期用 Worker 报 CSP 违规，再按实际需求补。
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors ${FRAME_ANCESTORS}" always;
+
+    # 鉴权子请求：透传 sipad 登录态，2xx 放行，401/403 原样返回。
+    location = /_sipad_auth {
+        internal;
+        proxy_pass ${AUTH_UPSTREAM}/v0/account/users?page=1&size=1;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Access-Token $http_x_access_token;
+        proxy_set_header X-Real-IP $remote_addr;
+
+        proxy_cache sipad_auth;
+        proxy_cache_key "$http_x_access_token";
+        proxy_cache_valid 200 10s;
+        proxy_cache_lock on;
+        proxy_ignore_headers Cache-Control Expires Set-Cookie;
+    }
+
+    # 唯一允许的代理路径：清除客户端鉴权头，注入服务端 Key。
+    location = /anthropic/v1/messages {
+        # 非 POST 直接 404（与下方 ^~ /anthropic/ 同口径）：不暴露端点存在性，
+        # 且 rewrite 相早于 auth_request，无需为一个必然失败的请求去校验 token。
+        if ($request_method != POST) {
+            return 404;
+        }
+
+        auth_request /_sipad_auth;
+        limit_req zone=ai burst=5 nodelay;
+
+        proxy_pass https://api.deepseek.com/anthropic/v1/messages;
+        proxy_http_version 1.1;
+        proxy_set_header Host api.deepseek.com;
+        proxy_set_header Connection "";
+        proxy_set_header X-Access-Token "";
+        proxy_set_header Authorization "";
+        # 防止 VPS 精确 location 被删后，共享入口密钥随客户端请求出网。
+        proxy_set_header X-Internal-Gate "";
+        # sipad 其它自定义鉴权头同样不外泄（本 Pod 只认 X-Access-Token 做鉴权）。
+        proxy_set_header X-API-Token "";
+        proxy_set_header x-api-key "${DEEPSEEK_API_KEY}";
+        proxy_ssl_server_name on;
+        proxy_ssl_name api.deepseek.com;
+        # 上游证书校验：镜像自带 ca-certificates（/etc/ssl/certs/ca-certificates.crt）。
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 2;
+
+        # SSE 逐帧下发，不缓存、不缓冲。
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        add_header X-Accel-Buffering "no" always;
+        # location 内出现 add_header 会屏蔽 server 层继承，故重复安全头。
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors ${FRAME_ANCESTORS}" always;
+    }
+
+    # 不暴露 models / files 等其他 Anthropic 接口。
+    location ^~ /anthropic/ {
+        return 404;
+    }
+
+    # 构建产物带内容哈希，可长期缓存；其余静态文件走协商缓存。
+    location /static/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors ${FRAME_ANCESTORS}" always;
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors ${FRAME_ANCESTORS}" always;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
