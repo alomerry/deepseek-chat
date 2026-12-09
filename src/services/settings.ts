@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { TtsVoice } from './api/speech.js'
 import { normalizeLocation, type UserLocation } from './location.js'
+import { isEmbed } from './runtime.js'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -48,6 +49,17 @@ const write = (key: string, value: string | null) => {
   } catch {
     // 存储不可用时只在内存中生效
   }
+}
+
+/**
+ * embed 模式下这些偏好的唯一来源是 sipad 启动参数和本次会话内的操作：
+ * 只改内存，不写 localStorage，避免覆盖同一浏览器里 standalone 的默认设置。
+ */
+const writePreference = (key: string, value: string) => {
+  if (isEmbed()) {
+    return
+  }
+  write(key, value)
 }
 
 /** 位置选择模式跟随浏览器语言，与应用内选择的界面语言无关。 */
@@ -99,7 +111,7 @@ export const useSettings = create<Settings>(() => ({
 }))
 
 export const setLocale = (locale: Locale) => {
-  write(KEYS.locale, locale)
+  writePreference(KEYS.locale, locale)
   useSettings.setState({ locale })
 }
 
@@ -110,7 +122,7 @@ export const setLocation = (value: UserLocation | null) => {
 }
 
 export const setThemePreference = (themePreference: ThemePreference) => {
-  write(KEYS.themePreference, themePreference)
+  writePreference(KEYS.themePreference, themePreference)
   useSettings.setState({ themePreference })
 }
 
@@ -125,12 +137,12 @@ export const setApiKey = (apiKey: string | null) => {
 }
 
 export const setThinking = (thinking: boolean) => {
-  write(KEYS.thinking, String(thinking))
+  writePreference(KEYS.thinking, String(thinking))
   useSettings.setState({ thinking })
 }
 
 export const setSearch = (search: boolean) => {
-  write(KEYS.search, String(search))
+  writePreference(KEYS.search, String(search))
   useSettings.setState({ search })
 }
 

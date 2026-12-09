@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { IconEditOutline16 } from '../base/icons.js'
+import { PROXY_MODE } from '../../services/runtime.js'
 import { useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconButton } from '../base/IconButton.js'
@@ -22,6 +23,18 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const { apiKey, editing, setEditing, form, showInput } = editor
+
+  // 代理模式不接触 API Key，只说明来源。
+  if (PROXY_MODE) {
+    return (
+      <div className={styles.cell}>
+        <div className={styles.apiKey}>
+          <div className={styles.label}>{t('apiKeyLabel')}</div>
+          <div className={styles.description}>{t('apiKeyProvidedBySipad')}</div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={styles.cell}>

@@ -8,6 +8,9 @@ declare module '*.css' {}
 /** 公开 API 的地址，见 rspack.config.ts 的 createConfig */
 declare const __API_ORIGIN__: string
 
+/** 是否为同源代理模式（BUILD_MODE=proxy） */
+declare const __PROXY_MODE__: boolean
+
 /** Prism 语言包通过副作用注册到全局 Prism */
 declare module 'prismjs/components/*' {}
 

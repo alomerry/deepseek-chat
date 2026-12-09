@@ -37,7 +37,7 @@ The output is written to `dist/`. Deploy it to a static web server or open `dist
 
 ## Data and storage
 
-Your API key and settings are stored in the browser's localStorage. Conversations and original attachments are stored in IndexedDB. Local data is isolated by browser profile and site origin. Sending messages, uploading attachments, and using speech features sends the relevant content to the configured API service.
+Your API key and settings are stored in the browser's localStorage. Conversations and original attachments are stored in IndexedDB. Local data is isolated by browser profile and site origin. Sending messages, uploading attachments, and using speech features sends the relevant content to the configured API service. In the sipad reader integration, the selected text and the surrounding question context are sent to DeepSeek and kept in this browser's IndexedDB as part of the conversation; embed mode behaves the same.
 
 History import and export in Settings use ZIP archives. After confirmation and successful validation, importing replaces all local conversations and attachments. Exports include conversations and locally available original images, but exclude API keys, settings, and original non-image attachments. See the [history import/export documentation (Chinese)](src/services/chat/history/README.md) for the archive format and preservation details.
 
@@ -45,15 +45,42 @@ Settings → Data → Delete all chats clears all local conversations, original 
 
 ## Development
 
-| Command       | Description                  |
-| ------------- | ---------------------------- |
-| `pnpm dev`    | Start the development server |
-| `pnpm build`  | Build into `dist/`           |
-| `pnpm type`   | Run TypeScript type checks   |
-| `pnpm lint`   | Lint with oxlint             |
-| `pnpm format` | Format with oxfmt            |
+| Command            | Description                                    |
+| ------------------ | ---------------------------------------------- |
+| `pnpm dev`         | Start the development server                   |
+| `pnpm build`       | Build the standalone site into `dist/`         |
+| `pnpm build:proxy` | Build the same-origin proxy build into `dist/` |
+| `pnpm type`        | Run TypeScript type checks                     |
+| `pnpm lint`        | Lint with oxlint                               |
+| `pnpm format`      | Format with oxfmt                              |
 
 [rspack.config.ts](rspack.config.ts) uses `https://api.deepseek.com` by default. Use `createConfig({ apiOrigin, devServer })` to customize the API origin and development server proxy.
+
+## Proxy build (chat.alomerry.cn)
+
+The default `pnpm build` is unchanged and keeps the standalone demo working (browser connects directly with an API key). Setting `BUILD_MODE=proxy`, or running `pnpm build:proxy`, produces the build used by the sipad reader:
+
+- The API base becomes same-origin and requests still go to `/anthropic/v1/messages`.
+- No API key is required or stored. Every request carries `X-Access-Token` from the URL fragment; the token lives in memory only and expires on refresh.
+- The page parses `#sipad=1&token=…&q=…&theme=dark|light&lang=zh-CN&embed=1&autosend=1&nonce=…`, snapshots the hash and clears the fragment before reading any value out of it (wrapped in `try/catch`, with a `location.hash` fallback when `replaceState` is unavailable), and auto-sends `q` after initialization.
+- `nonce` deduplicates auto-send: the `sessionStorage["sipad:nonce:"+nonce]` flag is written only after `sendMessage` returns true, so reloading the iframe/WebView does not ask twice; a failed send is not recorded, and the page offers "first question not sent, tap to retry" with the same `q`.
+- `embed=1` hides the full sidebar, settings entry, attachments, voice input and web search. The history drawer, stop, regenerate, copy and the deep-thinking toggle remain. Deep thinking defaults to on and the model is `deepseek-flash`. Theme, language, thinking and search values from the launch URL only affect the current session and are not written to localStorage.
+- Missing token shows a "open from sipad" guide and never renders a sendable input. `401` reports an expired login, `403` reports no AI permission.
+
+### Deploying the runtime image
+
+```sh
+pnpm install --frozen-lockfile && pnpm build:proxy
+docker build -f Dockerfile.runtime -t chat-proxy .
+docker run -p 8080:80 \
+  -e DEEPSEEK_API_KEY=sk-... \
+  -e AUTH_UPSTREAM=http://homelab-backend-openapi.homelab.svc.cluster.local:8091 \
+  chat-proxy
+```
+
+`Dockerfile.runtime` serves `dist/` with nginx and renders [`nginx/default.conf.template`](nginx/default.conf.template) at container start. Only `POST /anthropic/v1/messages` is proxied to `https://api.deepseek.com`; client `Authorization` / `X-Access-Token` headers are stripped and `x-api-key` is injected from `DEEPSEEK_API_KEY`. `auth_request` validates the token against `${AUTH_UPSTREAM}/v0/account/users?page=1&size=1` with a 10s `proxy_cache`. Other `/anthropic/*` paths return 404. SSE responses disable buffering and use a 300s read timeout.
+
+`AUTH_UPSTREAM` defaults to the in-cluster openapi Service and has no trailing slash. `DEEPSEEK_API_KEY` is required and should come from a Kubernetes Secret.
 
 Chat uses `deepseek-flash` by default through Anthropic-compatible Messages / Files APIs. Speech features use ASR / TTS endpoints. Requests include extensions for search, link reading, titles, and `latest_reminder`, so the configured service must support the corresponding capabilities. Supported attachment formats are determined by server-side validation.
 
@@ -65,6 +92,7 @@ src/
   services/
     api/               API requests, SSE, and protocol types
     chat/              Conversations, message branches, storage, and history import/export
+    embed/             sipad fragment launch parameters and embed mode
     markdown/          Markdown parsing, syntax highlighting, and diagrams
     speech/            Audio recording and read-aloud playback
   utils/               Shared utilities

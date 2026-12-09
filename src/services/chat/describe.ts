@@ -1,5 +1,6 @@
 import { isTranslationKey, translate } from '../../i18n/index.js'
 import { classifyStatus } from '../api/errors.js'
+import { PROXY_MODE } from '../runtime.js'
 import type { AssistantMessage } from './types.js'
 
 export type Notice = {
@@ -24,12 +25,24 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
       localMessage && isTranslationKey(localMessage.key)
         ? translate(localMessage.key, localMessage.params)
         : reply.error.message
+    // 代理模式的鉴权由 sipad 把关，401/403 不引导更换 API Key。
+    // 附件上传的 401/403 属于上传失败，交给下面的上传分支，不误报登录过期。
+    if (PROXY_MODE && kind !== 'upload' && status === 401) {
+      return { text: translate('replySipadSessionExpired') }
+    }
+    if (PROXY_MODE && kind !== 'upload' && status === 403) {
+      return { text: translate('replySipadNoPermission') }
+    }
     // 历史补传错误刷新后仍需说明原因，恢复沿用附件卡片或重新生成。
     if (kind === 'upload') {
       return { text: message || translate('uploadFileStatusFailed') }
     }
     if (kind === 'network') {
       return { text: translate('commonNetworkErrorToast') }
+    }
+    // 断流：保留重新生成入口，并给出可读提示，避免只剩空白回答区。
+    if (PROXY_MODE && kind === 'interrupted') {
+      return { text: translate('replySipadInterrupted') }
     }
     switch (classifyStatus(status)) {
       case 'unauthorized':

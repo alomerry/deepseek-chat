@@ -324,6 +324,33 @@ export const initChat = (): Promise<void> => {
   return initTask
 }
 
+/**
+ * 等待会话列表就绪：ready 立即返回 true，initError 立即返回 false；
+ * 都不满足时订阅状态直到就绪/失败/超时。sipad 首问用它代替固定 sleep。
+ */
+export const waitForReady = (timeoutMs = 10_000): Promise<boolean> => {
+  if (get().ready) {
+    return Promise.resolve(true)
+  }
+  if (get().initError) {
+    return Promise.resolve(false)
+  }
+  return new Promise((resolve) => {
+    let unsubscribe = () => {}
+    const timer = setTimeout(() => {
+      unsubscribe()
+      resolve(false)
+    }, timeoutMs)
+    unsubscribe = useChatStore.subscribe((state) => {
+      if (state.ready || state.initError) {
+        clearTimeout(timer)
+        unsubscribe()
+        resolve(state.ready)
+      }
+    })
+  })
+}
+
 /** 同一会话合并并发读取；切换只改变 activeId，旧请求不会把界面切回去。 */
 const ensureSessionLoaded = (id: string): Promise<void> => {
   if (getSession(id)) {

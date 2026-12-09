@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import { useIsMobile } from '../../app/viewport.js'
+import { isEmbed } from '../../services/runtime.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { Session } from '../../services/chat/types.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -19,10 +20,11 @@ export const SessionView = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const compactHeader = isMobile || isEmbed()
   const title = session.title || t('untitledChat')
   return (
     <div className={styles.view}>
-      {isMobile ? (
+      {compactHeader ? (
         <MobileHeader title={title} />
       ) : (
         <div className={styles.header}>

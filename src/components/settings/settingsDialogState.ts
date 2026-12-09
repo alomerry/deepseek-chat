@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { useSettings } from '../../services/settings.js'
+import { PROXY_MODE } from '../../services/runtime.js'
 
 /** 设置弹窗的分组：通用设置 / 数据管理 */
 export type SettingsSection = 'general' | 'data'
@@ -17,6 +18,10 @@ export const closeSettings = () => useSettingsDialog.setState({ open: false })
 
 /** 没有 API Key 时打开设置并选中 API Key 所在的「数据管理」，返回是否已有 Key */
 export const ensureApiKey = () => {
+  // 代理模式由 sipad 登录态把关，浏览器无需也不允许持有 API Key。
+  if (PROXY_MODE) {
+    return true
+  }
   if (useSettings.getState().apiKey) {
     return true
   }

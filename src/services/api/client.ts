@@ -1,4 +1,5 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
+import { getAccessToken, PROXY_MODE } from '../runtime.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -10,7 +11,10 @@ import type {
   MessageStreamEvent,
 } from './types.js'
 
-/** 构建期 API 地址，默认 https://api.deepseek.com；本地开发支持开发服务器代理 */
+/**
+ * 构建期 API 地址，默认 https://api.deepseek.com；本地开发支持开发服务器代理。
+ * 代理模式下走同源，请求路径仍为 /anthropic/v1/messages。
+ */
 export const API_ORIGIN = __API_ORIGIN__
 /** Anthropic 兼容接口的前缀 */
 const ANTHROPIC_BASE_URL = `${API_ORIGIN}/anthropic/v1`
@@ -83,15 +87,32 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
   return response
 }
 
-const anthropicHeaders = (apiKey: string, beta: boolean): Record<string, string> => ({
-  // DeepSeek 兼容接口的鉴权方式，也可使用 Authorization: Bearer。
-  'x-api-key': apiKey,
-  // Files API 和通过 file_id 引用图片时必传；纯文本聊天无需携带。
-  ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
-})
+const anthropicHeaders = (apiKey: string, beta: boolean): Record<string, string> => {
+  // 代理模式：浏览器不接触 API Key，带 sipad 登录态即可；真实 Key 由 Pod nginx 注入。
+  if (PROXY_MODE) {
+    const token = getAccessToken()
+    return {
+      ...(token ? { 'X-Access-Token': token } : {}),
+      ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
+    }
+  }
+  return {
+    // DeepSeek 兼容接口的鉴权方式，也可使用 Authorization: Bearer。
+    'x-api-key': apiKey,
+    // Files API 和通过 file_id 引用图片时必传；纯文本聊天无需携带。
+    ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
+  }
+}
 
-/** 用 GET /models 校验 API Key（不产生费用） */
+/**
+ * 用 GET /models 校验 API Key（不产生费用）。
+ * 代理模式不暴露 /models（会命中静态 index.html 返回 200 而被误判成功），
+ * 鉴权交给 Pod nginx 的 auth_request，这里直接放行。
+ */
 export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
+  if (PROXY_MODE) {
+    return
+  }
   await request(`${API_ORIGIN}/models`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${apiKey}` },

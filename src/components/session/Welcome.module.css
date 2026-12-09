@@ -4,6 +4,11 @@
   display: flex;
 }
 
+/* embed 桌面宽屏也走「顶栏 + 内容」的纵向布局，避免与侧栏/居中容器挤压 */
+.embed {
+  flex-direction: column;
+}
+
 .welcome {
   display: flex;
   flex-direction: column;
