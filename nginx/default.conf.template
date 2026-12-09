@@ -53,6 +53,12 @@ server {
     # 鉴权子请求：透传 sipad 登录态，2xx 放行，401/403 原样返回。
     location = /_sipad_auth {
         internal;
+        # 关键：auth 子请求不能继承原请求的 Content-Length/body。客户端 POST 带
+        # Content-Length 时，子请求只继承头部不带 body，上游（grpc-gateway）会一直
+        # 等请求体直到超时，表现为整个对话请求挂死。nginx 官方 auth_request 示例
+        # 同样要求这两行。
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
         proxy_pass ${AUTH_UPSTREAM}/v0/account/users?page=1&size=1;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
