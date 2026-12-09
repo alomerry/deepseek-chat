@@ -1,6 +1,7 @@
 # 静态站点 + 同源 DeepSeek 代理（chat.alomerry.cn）。
 # 前置：在仓库根目录执行 `pnpm install --frozen-lockfile && pnpm build:proxy` 生成代理模式 dist/。
-FROM nginx:1.27-alpine
+# 走华为云 SWR 的 docker.io 镜像，避免构建节点 DNS 污染导致 Docker Hub 拉取失败。
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/nginx:1.27-alpine
 
 # 鉴权子请求上游：默认指向 k3s 内 openapi Service；可用同名环境变量覆盖。
 # 若 Service 名不同，可回退为 secrets/web.conf 中 openapi 的 ClusterIP（http://10.43.76.145:8091）。

@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-12-09
+
+### fix(build)：运行时基础镜像改用华为云 SWR 镜像源
+
+- **问题**：Tekton `node-build` 的 kaniko 步骤不读取 k3s `registries.yaml` 的 docker.io mirror，`FROM nginx:1.27-alpine` 会直连 Docker Hub；构建节点 `work-gpu-node` 的 `index.docker.io` DNS 被污染（解析到 `162.125.80.5` 等异常 IP），docker-build 阶段报 `connection refused`，镜像未推送（构建 ID `tynaeei`，DB build 882）。
+- **修复**：`Dockerfile.runtime` 的 `FROM` 改为 `swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/nginx:1.27-alpine`（与 `mix` 同源镜像路径），绕开 Docker Hub。镜像内容与 `nginx:1.27-alpine` 一致，运行时行为不变。
+
 ## 2026-12-07
 
 ### reading-ask-ai：双构建模式 + sipad 内嵌启动 + 同源代理
